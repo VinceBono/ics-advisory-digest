@@ -24,6 +24,16 @@ TIMEOUT = 30
 # CVSS v3/v4 metric values in plain words. UI: v3 uses N/R, v4 uses N/P/A.
 ACCESS = {"N": "over the network", "A": "from the same network segment", "L": "with local access", "P": "with physical access"}
 LOGIN = {"N": "no login needed", "L": "needs a normal user account", "H": "needs an admin account"}
+CVSS_V3_UI = {"N": "no user action", "R": "user action required"}
+USER_INTERACTION = {
+    "3.0": CVSS_V3_UI,
+    "3.1": CVSS_V3_UI,
+    "4.0": {
+        "N": "no user action",
+        "P": "passive user interaction required",
+        "A": "active user interaction required",
+    },
+}
 
 
 def fetch(url: str) -> bytes:
@@ -45,8 +55,11 @@ def plain_words(vector: str) -> str:
     """'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/...' -> 'over the network, no login needed, no user action'."""
     metrics = dict(part.split(":", 1) for part in vector.split("/") if ":" in part)
     words = [ACCESS.get(metrics.get("AV", "")), LOGIN.get(metrics.get("PR", ""))]
-    if "UI" in metrics:
-        words.append("no user action" if metrics["UI"] == "N" else "someone must be tricked into acting")
+    version = metrics.get("CVSS", "")
+    if version in USER_INTERACTION or "UI" in metrics:
+        words.append(
+            USER_INTERACTION.get(version, {}).get(metrics.get("UI", ""), "user interaction unspecified")
+        )
     return ", ".join(w for w in words if w)
 
 

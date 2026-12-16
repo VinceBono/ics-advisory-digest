@@ -14,6 +14,7 @@ import digest  # noqa: E402
 
 def advisory(advisory_id: str, title: str, score: float, vector: str, published: str = "2026-11-10") -> dict:
     """A made-up CSAF document with only the fields the digest reads."""
+    score_key = "cvss_v4" if vector.startswith("CVSS:4.0/") else "cvss_v3"
     return {
         "document": {
             "title": title,
@@ -24,7 +25,7 @@ def advisory(advisory_id: str, title: str, score: float, vector: str, published:
         "product_tree": {"branches": [{"category": "vendor", "name": "Example Controls"}]},
         "vulnerabilities": [
             {"cve": "CVE-2026-0001", "cwe": {"id": "CWE-787", "name": "Out-of-bounds Write"}, "scores": [{"cvss_v3": {"baseScore": 5.3, "vectorString": "CVSS:3.1/AV:L/PR:L/UI:R"}}]},
-            {"cve": "CVE-2026-0002", "cwe": {"id": "CWE-306", "name": "Missing Authentication"}, "scores": [{"cvss_v3": {"baseScore": score, "vectorString": vector}}]},
+            {"cve": "CVE-2026-0002", "cwe": {"id": "CWE-306", "name": "Missing Authentication"}, "scores": [{score_key: {"baseScore": score, "vectorString": vector}}]},
         ],
     }
 
@@ -36,7 +37,19 @@ class DigestTest(unittest.TestCase):
 
     def test_plain_words_for_v3_and_v4_vectors(self):
         self.assertEqual(digest.plain_words("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), "over the network, no login needed, no user action")
-        self.assertEqual(digest.plain_words("CVSS:4.0/AV:A/AC:L/AT:N/PR:H/UI:P/VC:H"), "from the same network segment, needs an admin account, someone must be tricked into acting")
+        for vector, expected in (
+            ("CVSS:3.0/UI:R", "user action required"),
+            ("CVSS:3.1/UI:R", "user action required"),
+            ("CVSS:4.0/UI:N", "no user action"),
+            ("CVSS:4.0/UI:P", "passive user interaction required"),
+            ("CVSS:4.0/UI:A", "active user interaction required"),
+            ("CVSS:3.1/UI:P", "user interaction unspecified"),
+            ("CVSS:4.0/UI:R", "user interaction unspecified"),
+            ("CVSS:4.0/AV:N", "over the network, user interaction unspecified"),
+            ("CVSS:5.0/UI:N", "user interaction unspecified"),
+        ):
+            with self.subTest(vector=vector):
+                self.assertEqual(digest.plain_words(vector), expected)
         self.assertEqual(digest.plain_words(""), "")
 
     def test_summarize_takes_the_worst_score_and_its_vector(self):
@@ -54,8 +67,8 @@ class DigestTest(unittest.TestCase):
     def test_build_writes_escaped_html_valid_rss_and_skips_a_broken_file(self):
         files = {
             "index.txt": b"2026/icsa-26-316-01.json\n2026/icsa-26-316-02.json\n2026/icsa-26-316-03.json\n",
-            "2026/icsa-26-316-01.json": json.dumps(advisory("ICSA-26-316-01", "<script>alert(1)</script> HMI", 7.5, "CVSS:3.1/AV:N/PR:L/UI:N")).encode(),
-            "2026/icsa-26-316-02.json": json.dumps(advisory("ICSA-26-316-02", "Example PLC", 9.8, "CVSS:3.1/AV:N/PR:N/UI:N")).encode(),
+            "2026/icsa-26-316-01.json": json.dumps(advisory("ICSA-26-316-01", "<script>alert(1)</script> HMI", 7.5, "CVSS:4.0/AV:N/PR:L/UI:P")).encode(),
+            "2026/icsa-26-316-02.json": json.dumps(advisory("ICSA-26-316-02", "Example PLC", 9.8, "CVSS:4.0/AV:N/PR:N/UI:A")).encode(),
             "2026/icsa-26-316-03.json": b"{not json",
         }
         with tempfile.TemporaryDirectory() as d:
@@ -67,7 +80,15 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("<script>", page)
         self.assertIn("&lt;script&gt;", page)
         self.assertEqual([i["id"] for i in data], ["ICSA-26-316-02", "ICSA-26-316-01"])  # worst first within a day
-        self.assertEqual(len(feed.findall("./channel/item")), 2)
+        items = feed.findall("./channel/item")
+        self.assertEqual(len(items), 2)
+        for item, advisory_row, interaction in zip(
+            items, data, ("active", "passive"), strict=True
+        ):
+            exposure = advisory_row["exposure"]
+            self.assertTrue(exposure.endswith(f"{interaction} user interaction required"))
+            self.assertIn(exposure, page)
+            self.assertTrue(item.findtext("description").startswith(exposure + "."))
 
     def test_build_refuses_to_publish_an_empty_page(self):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(RuntimeError):
